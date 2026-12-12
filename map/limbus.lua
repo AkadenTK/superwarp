@@ -7,6 +7,7 @@ local npc_names = T{
     ['next'] = S{'Swirling Vortex','Matter Diffusion Module','Exit'},
 	['random'] = S{'Swirling Vortex','Matter Diffusion Module','Exit'},
 	back = S{'Swirling Vortex','Matter Diffusion Module','Exit'},
+	route = S{'Swirling Vortex','Matter Diffusion Module','Exit'},
     warp = S{'Swirling Vortex','Matter Diffusion Module','Exit'},
     enter = S{'Swirling Vortex'},
     ['exit'] = S{'Radiant Aureole'},
@@ -300,6 +301,99 @@ local function find_shuffled_missing_temenos_floor(menu_id)
     return fallback_floor, fallback_item
 end
 
+---------------------------------------------------------------------------------------------------
+--  FIXED ROUTE (command: //sw li route)
+--  Each tower is cleared floor by floor, then back to the Entrance, then on to the next tower.
+--  To change the route, just reorder the towers / floors below.
+---------------------------------------------------------------------------------------------------
+local limbus_routes = {
+    apollyon = {
+        entrance = 'E1',            -- Entrance used when returning (E1 or E2)
+        entrance_menus = S{102, 103},
+        towers = {
+            {'NW1','NW2','NW3','NW4','NW5'},
+            {'SW1','SW2','SW3','SW4'},
+            {'NE1','NE2','NE3','NE4','NE5'},
+            {'SE1','SE2','SE3','SE4'},
+        },
+    },
+    temenos = {
+        entrance = 'E',
+        entrance_menus = S{1000},
+        towers = {
+            {'N1','N2','N3','N4'},
+            {'W1','W2','W3','W4'},
+            {'E1','E2','E3','E4'},
+            {'C1','C2','C3'},
+        },
+    },
+}
+
+-- Last completed tower (index into limbus_routes[x].towers). 0 = none.
+local route_state = { apollyon = 0, temenos = 0 }
+local route_info = nil
+
+local function reset_routes()
+    route_state.apollyon = 0
+    route_state.temenos = 0
+end
+
+local function find_floor_by_menu(zone_name, menu_id)
+    for key, data in pairs(destination_array[zone_name]) do
+        if data.menu_id == menu_id then
+            return key
+        end
+    end
+end
+
+-- Returns the next destination on the route, or nil + an error message.
+local function compute_route_destination(zone_name, menu_id)
+    local route = limbus_routes[zone_name]
+    local dests = destination_array[zone_name]
+
+    -- At the Entrance: first floor of the next tower.
+    if route.entrance_menus:contains(menu_id) then
+        local next_tower = route_state[zone_name] + 1
+        if next_tower > #route.towers then
+            route_state[zone_name] = 0
+            return nil, 'Route complete! (run the command again to start over from the beginning)'
+        end
+        local floor = route.towers[next_tower][1]
+        route_info = 'Entrance -> '..floor..' (tower '..next_tower..'/'..#route.towers..')'
+        return dests[floor]
+    end
+
+    -- On a floor: next floor, or the Entrance if this is the last floor of the tower.
+    local current = find_floor_by_menu(zone_name, menu_id)
+    for ti, tower in ipairs(route.towers) do
+        for fi, floor in ipairs(tower) do
+            if floor == current then
+                if fi < #tower then
+                    -- Being in this tower implies the previous ones are done.
+                    route_state[zone_name] = ti - 1
+                    route_info = current..' -> '..tower[fi + 1]
+                    return dests[tower[fi + 1]]
+                else
+                    route_state[zone_name] = ti
+                    route_info = current..' -> Entrance (tower '..ti..'/'..#route.towers..' complete)'
+                    return dests[route.entrance]
+                end
+            end
+        end
+    end
+    return nil, 'This location ('..tostring(current or menu_id)..') is not part of the route.'
+end
+
+local function args_contain(args, word)
+    if type(args) ~= 'table' or args.display_name then return false end
+    for _, a in pairs(args) do
+        if type(a) == 'string' and a:lower() == word then
+            return true
+        end
+    end
+    return false
+end
+
 return T {
     short_name = {'li','te','ap'},
     long_name = 'Limbus',
@@ -333,7 +427,11 @@ return T {
 		local cross_tower_checkinator = nil
 		local current_floor_checkinator = nil
 		local CN_check = nil
-        if c_a.sub_cmd == 'port' or c_a.sub_cmd == 'next' or c_a.sub_cmd == 'back' or c_a.sub_cmd == 'random' then
+		-- Entering Limbus or "route reset": start the route over from the beginning.
+		if c_a.sub_cmd == 'enter' or (c_a.sub_cmd == 'route' and args_contain(c_a.args, 'reset')) then
+			reset_routes()
+		end
+        if c_a.sub_cmd == 'port' or c_a.sub_cmd == 'next' or c_a.sub_cmd == 'back' or c_a.sub_cmd == 'random' or c_a.sub_cmd == 'route' then
             destination = nil
         else
             destination = c_a.activity_settings
@@ -399,6 +497,13 @@ if zone == 38 then
 				cross_tower_checkinator = true
 				climb_unfinished = false
 			end 
+		----------------------------------------------
+		elseif c_a.sub_cmd == 'route' then
+			local dest, err = compute_route_destination('apollyon', menu_id)
+			if not dest then
+				return err
+			end
+			current_activity.args = dest
 		----------------------------------------------
 		elseif c_a.sub_cmd == 'port' then
 			if menu_id >= 102 and menu_id <= 111 then
@@ -552,6 +657,12 @@ elseif zone == 37 then
 					return "Open chest on this floor."
 				end
 			end
+		elseif c_a.sub_cmd == 'route' then
+			local dest, err = compute_route_destination('temenos', menu_id)
+			if not dest then
+				return err
+			end
+			current_activity.args = dest
 		elseif c_a.sub_cmd == 'port' then
 			if menu_id == 1000 or (menu_id >= 1004 and menu_id <= 1007) then
 				if menu_id == 1000 then
@@ -685,7 +796,7 @@ end
 		cross_tower_checkinator = nil
 		return nil
     end,
-    help_text = "| Limbus |\n Command options [li, te, ap]\n- li e1/nw1/sw2/ne5/se3   e/n1/w2/e5/c3 etc. -- warp to a designated tower and floor in limbus. \n- li next -- warp to the first uncompleted floor in sequence, if this is in another tower, will warp to the entrance.\n- li random -- Similar to the next command, sends you to floors you do not have the data for until you have collected all data; Will send you to other floors within the same tower until all are completed then will send to another tower/floor.\n- li port -- warp to the next floor of any tower, if on last floor will warp to the entrance, if at entrance will warp to first floor of the first tower. \n- li back -- the reverse of port command, teleports to the previous floor. If you are on the first floor of a tower this will send you to the entrance, if you are at the entrance this command will send you to the last floor of the last tower.\n- li enter -- enter apollyon. \n- li exit -- exit apollyon.\n------------------------------",
+    help_text = "| Limbus |\n Command options [li, te, ap]\n- li e1/nw1/sw2/ne5/se3   e/n1/w2/e5/c3 etc. -- warp to a designated tower and floor in limbus. \n- li next -- warp to the first uncompleted floor in sequence, if this is in another tower, will warp to the entrance.\n- li random -- Similar to the next command, sends you to floors you do not have the data for until you have collected all data; Will send you to other floors within the same tower until all are completed then will send to another tower/floor.\n- li port -- warp to the next floor of any tower, if on last floor will warp to the entrance, if at entrance will warp to first floor of the first tower. \n- li back -- the reverse of port command, teleports to the previous floor. If you are on the first floor of a tower this will send you to the entrance, if you are at the entrance this command will send you to the last floor of the last tower.\n- li route -- follow a fixed route, one tower at a time (Apollyon: NW1-5 > Entrance > SW1-4 > Entrance > NE1-5 > Entrance > SE1-4 > Entrance; Temenos: N1-4 > Entrance > W1-4 > Entrance > E1-4 > Entrance > C1-3 > Entrance). 'li route reset' starts over from the beginning. The order can be edited in limbus_routes at the top of map/limbus.lua.\n- li enter -- enter apollyon. \n- li exit -- exit apollyon.\n------------------------------",
     sub_zone_targets = S {'e1', 'e2', 'nw1', 'nw2', 'nw3', 'nw4', 'nw5', 'sw1', 'sw2', 'sw3','sw4', 'ne1', 'ne2', 'ne3', 'ne4', 'ne5', 'se1', 'se2', 'se3', 'se4','entrance','n1', 'n2', 'n3', 'n4', 'w1', 'w2','w3', 'w4', 'e1', 'e2', 'e3', 'e4', 'c1','c2','c3', 'cn'}, 
     auto_select_zone = function(zone)
         if zone == 38 then
@@ -849,7 +960,89 @@ sub_commands = {
 
             return actions
         end,
-  
+
+	route = function(current_activity, zone, p, settings, warpdata)
+		local actions = T {}
+		local packet = nil
+		local menu = p["Menu ID"]
+		local npc = current_activity.npc
+		local destination = current_activity.args
+			if zone ~= destination.zone then
+				log('Woa woa woa.')
+				return
+			end
+		    --------------------------------------------------------------------------------------
+		    log('Route: '..(route_info or destination.display_name)..' - via '..npc.name..'.')
+			--------------------------------------------------------------------------------------
+
+            -- menu change
+            packet = packets.new('outgoing', 0x05B)
+            packet["Target"] = npc.id
+            packet["Target Index"] = npc.index
+            packet["Zone"] = zone
+            packet["Menu ID"] = menu
+
+            packet["Option Index"] = 100
+            packet["_unknown1"] = 0
+            packet["Automated Message"] = true
+            packet["_unknown2"] = 0
+            actions:append(T {
+                packet = packet,
+				delay = wiggle_value(settings.simulated_response_time, settings.simulated_response_variation) ,
+                description = 'send options'
+            })
+
+            -- request in-zone warp
+            packet = packets.new('outgoing', 0x05C)
+            packet["Target ID"] = npc.id
+            packet["Target Index"] = npc.index
+            packet["Zone"] = zone
+            packet["Menu ID"] = menu
+
+            packet["X"] = destination.x
+            packet["Y"] = destination.y
+            packet["Z"] = destination.z
+            packet["_unknown1"] = destination.unknown1
+            packet["Rotation"] = destination.h
+            packet["_unknown2"] = destination.unknown2
+            actions:append(T {
+                packet = packet,
+                wait_packet = 0x052,
+                delay = wiggle_value(settings.simulated_response_time, settings.simulated_response_variation),
+                description = 'same-zone move request'
+            })
+
+            -- complete menu
+            packet = packets.new('outgoing', 0x05B)
+            packet["Target"] = npc.id
+            packet["Target Index"] = npc.index
+            packet["Zone"] = zone
+            packet["Menu ID"] = menu
+
+            packet["Option Index"] = destination.unknown1
+            packet["_unknown1"] = 0
+            packet["Automated Message"] = false
+            packet["_unknown2"] = 0
+
+            actions:append(T {
+            packet = packet,
+            wait_packet = 0x05B,
+            expecting_zone = false,
+            delay = wiggle_value(settings.simulated_response_time, settings.simulated_response_variation),
+            description = 'complete menu'
+            })
+
+            -- update request
+            packet = packets.new('outgoing', 0x016)
+            packet["Target Index"] = windower.ffxi.get_player().index
+            actions:append(T {
+                packet = packet,
+                description = 'update request'
+            })
+
+            return actions
+        end,
+
 	back = function(current_activity, zone, p, settings, warpdata)
 		local actions = T {}
 		local packet = nil
